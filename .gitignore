@@ -41,6 +41,13 @@ test_work*/
 final_test*/
 *.log
 
+# Generated reports (scripts write <ticker>_10k_report.md/.docx next to cwd)
+*_10k_report.md
+*_10k_report.docx
+*_report.md
+*_report.docx
+sec_report_work/
+
 # Secrets
 .env
 *.key

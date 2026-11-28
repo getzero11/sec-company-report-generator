@@ -98,6 +98,9 @@ def main():
     # Determine output file
     if args.output:
         output_file = Path(args.output)
+        # A nested output path such as ./reports/aapl.md must not fail with
+        # FileNotFoundError at write time; create the directory up front.
+        output_file.parent.mkdir(parents=True, exist_ok=True)
     else:
         # Will use ticker after resolution
         output_file = work_dir / "report.md"
@@ -117,6 +120,7 @@ def main():
 
     if not args.output:
         output_file = work_dir / f"{ticker}_10k_report.md"
+        output_file.parent.mkdir(parents=True, exist_ok=True)
 
     # Step 1: Fetch 10-K
     print(f"[DOC] Fetching latest 10-K for CIK {cik}...")
@@ -128,9 +132,10 @@ def main():
         sys.exit(1)
 
     filing_info = parsed_10k.get("filing_info", {})
-    filing_date = filing_info.get("filing_date", "Unknown")
-    report_date = filing_info.get("report_date", "Unknown")
-    print(f"[OK] Fetched 10-K filed {filing_date}")
+    filing_date = filing_info.get("filing_date") or "Unknown"
+    report_date = filing_info.get("report_date") or "Unknown"
+    sections_found = parsed_10k.get("sections", 0)
+    print(f"[OK] Fetched 10-K filed {filing_date} ({sections_found} sections parsed)")
 
     # Step 2: Enrich data (optional)
     enriched_file = work_dir / f"{ticker}_enriched.json"

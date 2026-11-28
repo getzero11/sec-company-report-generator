@@ -5,6 +5,7 @@ Fetches supplemental data from Yahoo Finance, FMP, news, clinical trials, and re
 """
 
 import json
+import re
 import sys
 import os
 import time
@@ -74,52 +75,113 @@ class EnrichedData:
     metadata: Dict = field(default_factory=dict)
 
 
+def _unwrap_yahoo(value: Any) -> Any:
+    """Collapse Yahoo's {"raw": x, "fmt": "y"} wrappers into plain values.
+
+    quoteSummary returns every scalar as an object, so ``marketCap / 1e9``
+    raised ``TypeError: unsupported operand type(s) for /: 'dict' and 'float'``.
+    Lists and nested dicts (holder breakdowns, recommendations) are handled too.
+    """
+    if isinstance(value, dict):
+        if "raw" in value and len(value) <= 3:
+            return value["raw"]
+        return {k: _unwrap_yahoo(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_unwrap_yahoo(v) for v in value]
+    return value
+
+
 class YahooFinanceFetcher:
-    """Fetch data from Yahoo Finance."""
+    """Fetch data from Yahoo Finance.
+
+    Yahoo's quoteSummary endpoint requires a session cookie plus a matching
+    "crumb" token; unauthenticated requests return HTTP 401
+    {"code":"Unauthorized","description":"Invalid Crumb"}. The cookie is issued
+    by fc.yahoo.com and the crumb by /v1/test/getcrumb.
+    """
+    BROWSER_UA = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+    )
 
     def __init__(self, api_key: str = None):
         self.api_key = api_key
         self.base_url = "https://query1.finance.yahoo.com/v10/finance"
         self.base_url_v8 = "https://query1.finance.yahoo.com/v8/finance"
+        self.session = requests.Session()
+        self.session.headers.update({
+            "User-Agent": self.BROWSER_UA,
+            "Accept": "application/json,text/plain,*/*",
+        })
+        self._crumb: Optional[str] = None
+
+    def _get_crumb(self) -> Optional[str]:
+        """Obtain and cache the Yahoo crumb token."""
+        if self._crumb:
+            return self._crumb
+        try:
+            # Establishes the session cookie (response body/status is irrelevant).
+            self.session.get("https://fc.yahoo.com", timeout=20)
+            resp = self.session.get(
+                "https://query1.finance.yahoo.com/v1/test/getcrumb", timeout=20
+            )
+            if resp.ok and resp.text and "<" not in resp.text:
+                self._crumb = resp.text.strip()
+        except Exception:
+            pass
+        return self._crumb
 
     def fetch_quote(self, ticker: str) -> Dict:
         url = f"{self.base_url}/quoteSummary/{ticker}"
-        params = {"modules": "price,summaryDetail,defaultKeyStatistics,financialData,assetProfile"}
+        params = {
+            "modules": "price,summaryDetail,defaultKeyStatistics,financialData,assetProfile",
+            "crumb": self._get_crumb() or "",
+        }
         try:
-            resp = requests.get(url, params=params, timeout=30)
+            resp = self.session.get(url, params=params, timeout=30)
             resp.raise_for_status()
-            return resp.json().get("quoteSummary", {}).get("result", [{}])[0]
+            payload = resp.json().get("quoteSummary", {})
+            results = payload.get("result") or []
+            if not results:
+                error = payload.get("error") or {}
+                raise RuntimeError(error.get("description") or "empty quoteSummary result")
+            return results[0]
         except Exception as e:
             return {"error": str(e)}
 
     def fetch_chart(self, ticker: str, period: str = "1y") -> Dict:
         url = f"{self.base_url_v8}/chart/{ticker}"
-        params = {"period1": int((datetime.now() - timedelta(days=365)).timestamp()),
-                  "period2": int(datetime.now().timestamp()),
-                  "interval": "1d"}
+        params = {"range": period, "interval": "1d"}
         try:
-            resp = requests.get(url, params=params, timeout=30)
+            resp = self.session.get(url, params=params, timeout=30)
             resp.raise_for_status()
-            return resp.json().get("chart", {}).get("result", [{}])[0]
+            payload = resp.json().get("chart", {})
+            results = payload.get("result") or []
+            if not results:
+                error = payload.get("error") or {}
+                raise RuntimeError(error.get("description") or "empty chart result")
+            return results[0]
         except Exception as e:
             return {"error": str(e)}
 
     def fetch_all(self, ticker: str) -> YahooFinanceData:
         data = YahooFinanceData()
-        try:
-            quote_data = self.fetch_quote(ticker)
-            data.quote = quote_data.get("price", {})
-            data.summary = quote_data.get("summaryDetail", {})
-            data.key_statistics = quote_data.get("defaultKeyStatistics", {})
-            data.financial_data = quote_data.get("financialData", {})
-            data.asset_profile = quote_data.get("assetProfile", {})
-        except Exception as e:
-            data.error = str(e)
+        quote_data = self.fetch_quote(ticker)
+        if "error" in quote_data:
+            data.error = quote_data["error"]
+        else:
+            # Yahoo wraps every scalar as {"raw": ..., "fmt": ...}. Unwrap here,
+            # once, so consumers can treat the modules as plain dicts of numbers.
+            data.quote = _unwrap_yahoo(quote_data.get("price", {}) or {})
+            data.summary = _unwrap_yahoo(quote_data.get("summaryDetail", {}) or {})
+            data.key_statistics = _unwrap_yahoo(quote_data.get("defaultKeyStatistics", {}) or {})
+            data.financial_data = _unwrap_yahoo(quote_data.get("financialData", {}) or {})
+            data.asset_profile = _unwrap_yahoo(quote_data.get("assetProfile", {}) or {})
+            data.major_holders = _unwrap_yahoo(quote_data.get("majorHoldersBreakdown", {}) or {})
 
-        try:
-            data.chart = self.fetch_chart(ticker)
-        except Exception as e:
-            data.error = data.error or str(e)
+        data.chart = _unwrap_yahoo(self.fetch_chart(ticker))
+        if isinstance(data.chart, dict) and "error" in data.chart:
+            data.error = data.error or data.chart["error"]
 
         return data
 
@@ -225,7 +287,7 @@ class NewsFetcher:
 
     def fetch_company_news(self, ticker: str, company_name: str, days: int = 30) -> List[Dict]:
         if not self.api_key:
-            return []
+            raise RuntimeError("NEWS_API_KEY not configured")
         from_date = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
         params = {
             "q": f"{ticker} OR {company_name}",
@@ -249,32 +311,112 @@ class NewsFetcher:
 
     def fetch_all(self, ticker: str, company_name: str) -> NewsData:
         data = NewsData()
-        data.articles = self.fetch_company_news(ticker, company_name)
+        articles = self.fetch_company_news(ticker, company_name)
+        # fetch_company_news reports failures as a single {"error": ...} entry;
+        # surface that as NewsData.error instead of counting it as success.
+        if articles and isinstance(articles[0], dict) and "error" in articles[0]:
+            data.error = articles[0]["error"]
+            data.articles = []
+        else:
+            data.articles = articles
         data.press_releases = self.fetch_press_releases(ticker)
         return data
 
 
 class ClinicalTrialsFetcher:
-    """Fetch clinical trials data from ClinicalTrials.gov."""
+    """Fetch clinical trials data from ClinicalTrials.gov API v2."""
+
+    # API v2 requires uppercase enum values joined by commas. Sending the
+    # human-readable form ("Active not recruiting") returns HTTP 400
+    # "Invalid value in parameter `overallStatus`".
+    #
+    # COMPLETED is deliberately excluded: including it caused the report to list
+    # a diabetes trial that finished in 2017 under a heading claiming active
+    # trials. A completed study is not an active pipeline item.
+    ACTIVE_STATUSES = (
+        "RECRUITING,ACTIVE_NOT_RECRUITING,ENROLLING_BY_INVITATION,NOT_YET_RECRUITING"
+    )
 
     def __init__(self):
         self.base_url = "https://clinicaltrials.gov/api/v2"
 
     def fetch_trials(self, company_name: str, conditions: List[str] = None) -> List[Dict]:
-        # Search by sponsor/collaborator
-        params = {
-            "query.term": company_name,
-            "filter.overallStatus": "Recruiting,Active not recruiting,Enrolling by invitation,Completed",
-            "pageSize": 100,
-            "format": "json"
-        }
+        # Search by lead sponsor, which is what actually identifies company trials.
         try:
-            resp = requests.get(f"{self.base_url}/studies", params=params, timeout=30)
-            resp.raise_for_status()
-            studies = resp.json().get("studies", [])
-            return [self._parse_study(s) for s in studies]
+            studies = self._query_sponsor(company_name)
+            parsed = [self._parse_study(s) for s in studies]
+            return self._keep_sponsored(parsed, company_name)
         except Exception as e:
             return [{"error": str(e)}]
+
+    @staticmethod
+    def _sponsor_tokens(name: str) -> List[str]:
+        """Distinctive lowercase words of a company name."""
+        stop = {"inc", "inc.", "plc", "ltd", "llc", "corp", "corporation", "co",
+                "company", "the", "and", "of", "group", "holdings", "sa", "nv",
+                "ag", "gmbh", "limited", "incorporated", "class", "a"}
+        return [w for w in re.split(r"[^a-z0-9]+", name.lower()) if w and w not in stop]
+
+    def _keep_sponsored(self, trials: List[Dict], company_name: str) -> List[Dict]:
+        """Drop trials whose lead sponsor is not actually this company.
+
+        ClinicalTrials.gov's ``query.spons`` is a fuzzy full-text match: the
+        query "Apple Inc." returns trials sponsored by Apple Tree Dental and
+        by universities studying Apple (the fruit), and those unrelated trials
+        were published as Apple's clinical pipeline. The lead-sponsor name must
+        contain every distinctive token of the company name.
+        """
+        tokens = self._sponsor_tokens(company_name)
+        if not tokens:
+            return trials
+        kept = []
+        for trial in trials:
+            sponsor = (trial.get("sponsor") or "").lower()
+            if all(token in sponsor for token in tokens):
+                kept.append(trial)
+        return kept
+
+    # Legal-entity suffixes that the registry does not include in lead-sponsor
+    # names. "Medtronic plc" matches zero trials; "Medtronic" matches 100+.
+    LEGAL_SUFFIXES = (
+        "incorporated", "inc", "corporation", "corp", "company", "plc",
+        "limited", "ltd", "llc", "l.l.c.", "gmbh", "ag", "s.a.", "sa",
+        "n.v.", "nv", "b.v.", "bv", "holdings", "group", "co.",
+    )
+
+    def _sponsor_variants(self, company_name: str) -> List[str]:
+        """Generate sponsor query strings from a legal company name."""
+        variants = [company_name.strip()]
+        words = company_name.replace(",", " ").split()
+        while words and words[-1].lower().strip(".") in self.LEGAL_SUFFIXES:
+            words.pop()
+        if words:
+            trimmed = " ".join(words)
+            if trimmed and trimmed not in variants:
+                variants.append(trimmed)
+        return [v for v in variants if v]
+
+    def _query_sponsor(self, company_name: str) -> List[Dict]:
+        """Query ClinicalTrials.gov by lead sponsor, retrying shorter names."""
+        merged: Dict[str, Dict] = {}
+        for variant in self._sponsor_variants(company_name):
+            params = {
+                "query.spons": variant,
+                "filter.overallStatus": self.ACTIVE_STATUSES,
+                "pageSize": 100,
+                "format": "json",
+            }
+            resp = requests.get(f"{self.base_url}/studies", params=params, timeout=30)
+            resp.raise_for_status()
+            for study in resp.json().get("studies", []) or []:
+                nct = (study.get("protocolSection", {})
+                            .get("identificationModule", {})
+                            .get("nctId", ""))
+                if nct:
+                    merged.setdefault(nct, study)
+            if merged:
+                break
+        return list(merged.values())
 
     def _parse_study(self, study: Dict) -> Dict:
         protocol = study.get("protocolSection", {})
@@ -283,7 +425,8 @@ class ClinicalTrialsFetcher:
         design = protocol.get("designModule", {})
         conditions = protocol.get("conditionsModule", {})
         interventions = protocol.get("interventionsModule", {})
-        locations = protocol.get("locationsModule", {})
+        contacts = protocol.get("contactsLocationsModule", {})
+        sponsor_module = protocol.get("sponsorCollaboratorsModule", {})
 
         return {
             "nct_id": identification.get("nctId", ""),
@@ -295,18 +438,23 @@ class ClinicalTrialsFetcher:
             "start_date": status.get("startDateStruct", {}).get("date", ""),
             "completion_date": status.get("completionDateStruct", {}).get("date", ""),
             "enrollment": design.get("enrollmentInfo", {}).get("count", 0),
-            "locations": [loc.get("facility", "") for loc in locations.get("locations", [])[:5]],
-            "sponsor": identification.get("sponsorCollaboratorsModule", {}).get("leadSponsor", {}).get("name", "")
+            "locations": [loc.get("facility", "") for loc in (contacts.get("locations") or [])[:5]],
+            "sponsor": sponsor_module.get("leadSponsor", {}).get("name", ""),
         }
 
     def fetch_fda_actions(self, company_name: str) -> List[Dict]:
-        # FDA API for enforcement reports, recalls, approvals
-        # Would need FDA openFDA API
+        # openFDA enforcement/recall data. Kept as a stub: no free-text company
+        # endpoint exists, so this stays empty rather than fabricating actions.
         return []
 
     def fetch_all(self, company_name: str) -> ClinicalData:
         data = ClinicalData()
-        data.trials = self.fetch_trials(company_name)
+        trials = self.fetch_trials(company_name)
+        if trials and isinstance(trials[0], dict) and "error" in trials[0]:
+            data.error = trials[0]["error"]
+            data.trials = []
+        else:
+            data.trials = trials
         data.fda_actions = self.fetch_fda_actions(company_name)
         return data
 
@@ -323,6 +471,21 @@ def enrich_company_data(ticker: str, company_name: str, cik: str,
         "sources": []
     }
 
+    def safe_result(future, empty_factory, label: str):
+        """Return the dataclass, converting a crashed fetch into a recorded error.
+
+        A missing optional API key (NEWS_API_KEY, FMP_API_KEY) used to raise out
+        of ``future.result()`` here, aborting the whole report. Enrichment is
+        best-effort: the 10-K itself is authoritative, so a dead source must
+        only mark that section as unavailable.
+        """
+        try:
+            return future.result()
+        except Exception as exc:  # noqa: BLE001 - any source failure degrades
+            degraded = empty_factory()
+            degraded.error = f"{label}: {exc}"
+            return degraded
+
     with ThreadPoolExecutor(max_workers=4) as executor:
         # Yahoo Finance (no API key needed for basic data)
         yahoo_future = executor.submit(YahooFinanceFetcher().fetch_all, ticker)
@@ -336,10 +499,10 @@ def enrich_company_data(ticker: str, company_name: str, cik: str,
         # Clinical Trials (for healthcare companies)
         clinical_future = executor.submit(ClinicalTrialsFetcher().fetch_all, company_name)
 
-        enriched.yahoo_finance = yahoo_future.result()
-        enriched.fmp = fmp_future.result()
-        enriched.news = news_future.result()
-        enriched.clinical = clinical_future.result()
+        enriched.yahoo_finance = safe_result(yahoo_future, YahooFinanceData, "Yahoo Finance")
+        enriched.fmp = safe_result(fmp_future, FMPData, "FMP")
+        enriched.news = safe_result(news_future, NewsData, "News API")
+        enriched.clinical = safe_result(clinical_future, ClinicalData, "ClinicalTrials.gov")
 
         # Track which sources succeeded
         if not enriched.yahoo_finance.error:
@@ -361,20 +524,27 @@ def main():
 
     ticker = sys.argv[1]
     company_name = sys.argv[2]
-    cik = sys.argv[3] if len(sys.argv) > 3 and not sys.argv[3].startswith("--") else ""
+
+    # The CIK is optional and positional, but must not swallow a flag. The
+    # previous version accepted "--fmp-key" as argv[3] and then skipped the
+    # key entirely, so every FMP call silently ran unauthenticated.
+    rest = sys.argv[3:]
+    cik = ""
+    if rest and not rest[0].startswith("--"):
+        cik = rest[0]
+        rest = rest[1:]
 
     fmp_key = None
     news_key = None
     output_file = None
 
-    args = sys.argv[4:] if len(sys.argv) > 3 else sys.argv[3:]
-    for i, arg in enumerate(args):
-        if arg == "--fmp-key" and i + 1 < len(args):
-            fmp_key = args[i + 1]
-        elif arg == "--news-key" and i + 1 < len(args):
-            news_key = args[i + 1]
-        elif arg == "--output" and i + 1 < len(args):
-            output_file = args[i + 1]
+    for i, arg in enumerate(rest):
+        if arg == "--fmp-key" and i + 1 < len(rest):
+            fmp_key = rest[i + 1]
+        elif arg == "--news-key" and i + 1 < len(rest):
+            news_key = rest[i + 1]
+        elif arg == "--output" and i + 1 < len(rest):
+            output_file = rest[i + 1]
 
     print(f"Enriching data for {ticker} ({company_name})...", file=sys.stderr)
     enriched = enrich_company_data(ticker, company_name, cik, fmp_key, news_key)

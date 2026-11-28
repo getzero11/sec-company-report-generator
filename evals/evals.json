@@ -20,10 +20,10 @@
           "pattern": "Executive Summary"
         },
         {
-          "name": "has_revenue_trend_4_years",
-          "description": "Report contains revenue trend table with at least 4 years of data",
+          "name": "has_revenue_trend",
+          "description": "Report contains a revenue trend table spanning the reported fiscal years",
           "type": "content_contains",
-          "pattern": "Revenue Trend.*Last 4 Years"
+          "pattern": "Revenue Trend \\(FY"
         },
         {
           "name": "has_yoy_changes",

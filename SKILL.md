@@ -113,7 +113,7 @@ Required MCP servers (configure in settings.json):
 ---
 
 ## 3. Financial Highlights
-### 3.1 Revenue Trend (Last 4 Years)
+### 3.1 Revenue Trend (FY202X-3–FY202X)
 | Fiscal Year | Revenue ($M) | YoY Change % | Net Income ($M) | EPS Diluted |
 |-------------|--------------|--------------|-----------------|-------------|
 | 202X        | X,XXX        | +X.X%        | XXX             | X.XX        |

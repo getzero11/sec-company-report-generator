@@ -28,10 +28,10 @@ cd sec-company-report-generator
 
 # Install Python dependencies
 pip install -r references/requirements.txt
-
-# Or with uv
-uv pip install -r references/requirements.txt
 ```
+
+Python 3.9+ is required. `references/requirements.md` documents the same
+dependencies plus optional MCP server setup.
 
 ### Required API Keys
 
@@ -101,19 +101,21 @@ Generate a 10-K report for MDT
 
 The generated report includes:
 
-1. **Executive Summary** - Investment thesis, financial health, outlook
-2. **Business Overview (Item 1)** - Segments, products, markets, competitive position
-3. **Sales by Division & Geography** - Revenue tables with YoY% growth
-4. **Risk Factors (Item 1A)** - Top 15 risks in categorized severity table
-5. **Financial Highlights** - **4-year revenue trend with YoY%**, key ratios, balance sheet strength
-6. **MD&A Summary (Item 7)** - Results, liquidity, accounting estimates, guidance
-7. **Financial Statements (Item 8)** - Income statement, balance sheet, cash flow highlights
-8. **Valuation & Analyst Estimates** - P/E, EV/EBITDA, DCF, revenue/EPS consensus
-9. **Recent News & Press** - Last 30-90 days developments
-10. **Clinical Trials & FDA Actions** - For healthcare/biotech companies
-11. **ESG & Sustainability** - Key metrics and initiatives
-12. **Ownership & Governance (Part III)** - Major holders, insiders, board
-13. **Appendices** - Section index, data sources, glossary
+1. **Executive Summary** — latest filing, revenue, net income, largest segment, risk count
+2. **Business Overview (Item 1)** — segments table with revenue, % of total and YoY growth, plus narrative
+3. **Risk Factors Summary (Item 1A)** — every heading in filing order with a keyword-derived category
+4. **Financial Highlights** — revenue/net income/EPS trend for the reported years, key ratios, balance sheet
+5. **MD&A Summary (Item 7)** — results, liquidity, accounting estimates, guidance
+6. **Financial Statements (Item 8)** — income statement, balance sheet, cash flow highlights
+7. **Valuation & Analyst Estimates** — P/E, EV/EBITDA, DCF, revenue/EPS consensus
+8. **Recent Developments & News** — last 30–90 days
+9. **Clinical & Regulatory Pipeline** — for healthcare/biotech companies
+10. **ESG & Sustainability** — key metrics and initiatives
+11. **Ownership & Governance (Part III)** — major holders, insiders, board
+12. **Appendices** — section index, data sources, glossary
+
+Sections whose source data is unavailable (for example because no FMP key is
+configured) say so explicitly rather than printing placeholder figures.
 
 ## 📁 Project Structure
 

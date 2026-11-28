@@ -161,10 +161,29 @@ class CompanyResolver:
         if name_lower in self._name_cache:
             return self._name_cache[name_lower]
 
-        # Try partial name match
+        # Try partial name match, whole-word only.
+        #
+        # A plain substring test ("key in query") matched the single-word index
+        # entry "real" (from "Alexandria Real Estate Equities") inside the
+        # nonsense query "ZZZZNOTREAL", so an invalid ticker silently produced
+        # a report for an unrelated company. Matching must respect word
+        # boundaries and require a reasonably long key.
+        query_words = [w for w in re.split(r"[^a-z0-9]+", name_lower) if w]
+        candidates = []
         for key, company in self._name_cache.items():
-            if name_lower in key or key in name_lower:
+            if len(key) < 4:
+                continue
+            if key == name_lower:
                 return company
+            key_words = [w for w in re.split(r"[^a-z0-9]+", key) if w]
+            if not key_words:
+                continue
+            # Every word of the key must appear as a whole word of the query.
+            if all(word in query_words for word in key_words):
+                candidates.append((len(key), company))
+        if candidates:
+            candidates.sort(key=lambda c: -c[0])
+            return candidates[0][1]
 
         return None
 
