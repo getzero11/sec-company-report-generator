@@ -27,7 +27,7 @@ git clone https://github.com/getzero11/sec-company-report-generator.git
 cd sec-company-report-generator
 
 # Install Python dependencies
-pip install -r references/requirements.txt
+pip install -r requirements.txt
 ```
 
 Python 3.9+ is required. `references/requirements.md` documents the same
@@ -122,9 +122,14 @@ configured) say so explicitly rather than printing placeholder figures.
 ```
 sec-company-report-generator/
 ├── SKILL.md                          # Skill definition for Claude
+├── app.py                            # FastAPI app — the Vercel entrypoint
+├── public/index.html                 # Single-page UI, served from the CDN at /
+├── vercel.json                       # FastAPI preset + 60s function timeout
+├── requirements.txt                  # Runtime dependencies (CLI + web)
 ├── evals/evals.json                  # Test cases (MDT, AAPL, JNJ, TSLA, BRK.B)
 ├── references/requirements.md        # Dependencies, MCP config, usage docs
 └── scripts/
+    ├── pipeline.py                   # In-process stages shared by CLI and API
     ├── resolve_company.py            # CIK/Ticker/Name resolution
     ├── fetch_10k.py                  # SEC EDGAR fetch + HTML parsing
     ├── enrich_data.py                # Yahoo Finance, FMP, News, Clinical Trials
@@ -132,6 +137,40 @@ sec-company-report-generator/
     ├── markdown_to_docx.py           # Markdown → professional DOCX
     ├── generate_report_main.py       # CLI orchestrator
     └── test_skill.py                 # Validation tests
+```
+
+## 🌐 Web Deployment
+
+The repo ships a serverless FastAPI app, so Vercel needs no root directory or
+build settings: import the repository, set the environment variables, deploy.
+
+| Variable | Required | Purpose |
+|----------|----------|---------|
+| `FMP_API_KEY` | No | Financials, ratios, DCF, analyst estimates |
+| `NEWS_API_KEY` | No | Recent news section |
+| `SEC_USER_AGENT` | No | SEC contact string; **must contain an email address** or SEC returns 403 |
+| `MAX_RUNTIME_SECONDS` | No | Internal stage deadline, default `55` |
+
+Endpoints:
+
+| Route | Purpose |
+|-------|---------|
+| `GET /` | Single-page UI: enter a ticker, get Markdown and DOCX |
+| `GET /api/health` | Readiness probe and dependency report |
+| `POST /api/report` | JSON body `{query, fmp_key, news_key, skip_enrich, include_docx}` |
+| `GET /api/report?query=MDT&format=md` | Direct download; `format` is `json`, `md`, or `docx` |
+
+The UI is a static `public/index.html`, so Vercel serves it from the CDN without
+touching the function. Only `/api/*` invokes Python. The report pipeline runs
+in-process rather than spawning the CLI stages, which keeps a full report inside
+the 60-second function limit. A 10-K fetch takes a few seconds; enrichment adds
+API round-trips and is skipped by default in the UI.
+
+To run the web app locally:
+
+```bash
+pip install -r requirements.txt uvicorn
+uvicorn app:app --reload --port 8787
 ```
 
 ## ✅ Validation

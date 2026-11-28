@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>SEC 10-K Report Generator</title>
+<style>
+:root { --bg:#0f1115; --surface:#171a21; --border:#2a2f3a; --fg:#e7e9ee;
+        --muted:#98a1b3; --accent:#3b82f6; --error:#f87171; }
+@media (prefers-color-scheme: light) {
+  :root { --bg:#f7f8fa; --surface:#fff; --border:#dde1e8; --fg:#14171d;
+          --muted:#5b6577; --accent:#2563eb; --error:#dc2626; }
+}
+* { box-sizing: border-box; }
+body { margin:0; padding:32px 20px 64px; background:var(--bg); color:var(--fg);
+       font:15px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+main { max-width:860px; margin:0 auto; }
+h1 { font-size:26px; margin:0 0 6px; letter-spacing:-.02em; }
+p.sub { margin:0 0 24px; color:var(--muted); }
+form { display:grid; gap:16px; background:var(--surface); border:1px solid var(--border);
+       border-radius:10px; padding:18px; }
+label { display:block; font-size:12px; text-transform:uppercase; letter-spacing:.06em;
+        color:var(--muted); margin-bottom:6px; }
+input[type=text], input[type=password] {
+  width:100%; padding:9px 10px; border:1px solid var(--border); border-radius:7px;
+  background:var(--bg); color:var(--fg); font:inherit; }
+.row { display:flex; gap:18px; flex-wrap:wrap; align-items:center; }
+label.check { text-transform:none; letter-spacing:0; font-size:14px; color:var(--fg);
+              display:flex; gap:6px; align-items:center; margin:0; }
+button { font:inherit; font-weight:600; padding:9px 18px; border-radius:7px;
+         border:1px solid transparent; background:var(--accent); color:#fff;
+         cursor:pointer; }
+button:disabled { opacity:.55; cursor:progress; }
+button.ghost { background:transparent; color:var(--fg); border-color:var(--border); }
+#status { margin:18px 0 0; color:var(--muted); white-space:pre-wrap; }
+#status.error { color:var(--error); }
+#meta { margin-top:16px; font-size:14px; color:var(--muted); }
+#meta b { color:var(--fg); font-weight:600; }
+pre#report { margin-top:14px; padding:16px; border:1px solid var(--border);
+             border-radius:10px; background:var(--surface); overflow:auto;
+             max-height:70vh; font:12.5px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;
+             white-space:pre-wrap; word-break:break-word; }
+.hidden { display:none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>SEC 10-K Report Generator</h1>
+  <p class="sub">Pulls the latest Form 10-K from SEC EDGAR, enriches it with market
+     data, and returns Markdown and Word reports.</p>
+
+  <form id="f">
+    <div>
+      <label for="q">Ticker, company name, or CIK</label>
+      <input id="q" name="query" type="text" value="MDT" placeholder="MDT" required />
+    </div>
+    <div>
+      <label for="k">FMP API key (optional)</label>
+      <input id="k" name="fmp_key" type="password" autocomplete="off"
+             placeholder="leave blank to use SEC data only" />
+    </div>
+    <div class="row">
+      <label class="check"><input id="se" type="checkbox" checked />
+        Skip enrichment (fast, SEC data only)</label>
+      <label class="check"><input id="dx" type="checkbox" /> Include Word (.docx)</label>
+    </div>
+    <div class="row"><button id="go" type="submit">Generate report</button></div>
+  </form>
+
+  <div id="status"></div>
+  <div id="meta"></div>
+  <pre id="report" class="hidden"></pre>
+</main>
+<script>
+const form = document.getElementById('f');
+const go = document.getElementById('go');
+const statusEl = document.getElementById('status');
+const metaEl = document.getElementById('meta');
+const reportEl = document.getElementById('report');
+let mdUrl = null, docxUrl = null;
+
+function setStatus(text, isError) {
+  statusEl.textContent = text || '';
+  statusEl.className = isError ? 'error' : '';
+}
+function save(url, name) {
+  const a = document.createElement('a');
+  a.href = url; a.download = name; a.click();
+}
+
+form.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  go.disabled = true;
+  setStatus('Generating... SEC filings are large; this can take up to a minute.');
+  metaEl.textContent = '';
+  reportEl.classList.add('hidden');
+  const started = Date.now();
+  try {
+    const res = await fetch('/api/report', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        query: document.getElementById('q').value.trim(),
+        fmp_key: document.getElementById('k').value.trim() || null,
+        skip_enrich: document.getElementById('se').checked,
+        include_docx: document.getElementById('dx').checked,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || data.error || ('HTTP ' + res.status));
+
+    setStatus('Done in ' + ((Date.now() - started) / 1000).toFixed(1) + 's.');
+    const add = (label, value) => {
+      const b = document.createElement('b');
+      b.textContent = label + ': ';
+      metaEl.append(b, document.createTextNode(value + ' '));
+    };
+    add('Company', data.company_name + ' (' + data.ticker + ')');
+    add('CIK', data.cik);
+    add('Filed', data.filing_date);
+    add('Sources', (data.sources || []).join(', ') || 'SEC only');
+    if (data.warnings && data.warnings.length) {
+      const w = document.createElement('div');
+      w.textContent = 'Warnings: ' + data.warnings.join('; ');
+      metaEl.append(w);
+    }
+
+    reportEl.textContent = data.markdown;
+    reportEl.classList.remove('hidden');
+
+    if (mdUrl) URL.revokeObjectURL(mdUrl);
+    mdUrl = URL.createObjectURL(new Blob([data.markdown], { type: 'text/markdown' }));
+    const bar = document.createElement('div');
+    bar.className = 'row';
+    bar.style.marginTop = '12px';
+    const mdBtn = document.createElement('button');
+    mdBtn.className = 'ghost';
+    mdBtn.textContent = 'Download .md';
+    mdBtn.onclick = () => save(mdUrl, data.ticker + '_10k_report.md');
+    bar.append(mdBtn);
+
+    if (data.docx_base64) {
+      if (docxUrl) URL.revokeObjectURL(docxUrl);
+      const bytes = Uint8Array.from(atob(data.docx_base64), c => c.charCodeAt(0));
+      docxUrl = URL.createObjectURL(new Blob([bytes], {
+        type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      }));
+      const dxBtn = document.createElement('button');
+      dxBtn.className = 'ghost';
+      dxBtn.textContent = 'Download .docx';
+      dxBtn.onclick = () => save(docxUrl, data.ticker + '_10k_report.docx');
+      bar.append(dxBtn);
+    }
+    metaEl.append(bar);
+  } catch (err) {
+    setStatus('Failed: ' + err.message, true);
+  } finally {
+    go.disabled = false;
+  }
+});
+</script>
+</body>
+</html>

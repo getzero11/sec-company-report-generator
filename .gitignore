@@ -48,6 +48,9 @@ final_test*/
 *_report.docx
 sec_report_work/
 
+# Serverless
+.vercel/
+
 # Secrets
 .env
 *.key
